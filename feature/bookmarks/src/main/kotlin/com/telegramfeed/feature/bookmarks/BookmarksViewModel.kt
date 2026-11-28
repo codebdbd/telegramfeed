@@ -1,0 +1,199 @@
+package com.telegramfeed.feature.bookmarks
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.telegramfeed.core.database.dao.AccountDao
+import com.telegramfeed.core.database.dao.BookmarkDao
+import com.telegramfeed.core.database.dao.BookmarkFolderDao
+import com.telegramfeed.core.database.dao.SavedLinkDao
+import com.telegramfeed.core.database.entity.BookmarkEntity
+import com.telegramfeed.core.database.entity.BookmarkFolderEntity
+import com.telegramfeed.core.database.entity.SavedLinkEntity
+import com.telegramfeed.core.export.ExportManager
+import com.telegramfeed.core.export.ExportMessageItem
+import com.telegramfeed.core.export.ExportResult
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.inject.Inject
+
+enum class ExportType { HTML, MARKDOWN, PDF }
+
+data class BookmarksUiState(
+    val selectedFolderId: String? = null,
+    val selectedBookmarkIds: Set<String> = emptySet(),
+    val exportStatus: String? = null,
+    val activeAccountId: String? = null,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class BookmarksViewModel @Inject constructor(
+    private val bookmarkDao: BookmarkDao,
+    private val folderDao: BookmarkFolderDao,
+    private val accountDao: AccountDao,
+    private val exportManager: ExportManager,
+    private val savedLinkDao: SavedLinkDao,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(BookmarksUiState())
+    val uiState: StateFlow<BookmarksUiState> = _uiState.asStateFlow()
+
+    private val activeAccount = accountDao.getAll().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val folders: StateFlow<List<BookmarkFolderEntity>> = activeAccount.flatMapLatest { accounts ->
+        val active = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
+        if (active != null) {
+            folderDao.getAll(active.localAccountId)
+        } else {
+            flowOf(emptyList())
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val savedLinks: StateFlow<List<SavedLinkEntity>> = activeAccount.flatMapLatest { accounts ->
+        val active = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
+        if (active != null) {
+            savedLinkDao.getAll(active.localAccountId)
+        } else {
+            flowOf(emptyList())
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    fun deleteSavedLink(id: Long) {
+        viewModelScope.launch {
+            savedLinkDao.deleteById(id)
+        }
+    }
+
+    fun getFormattedLinksText(): String {
+        return savedLinks.value.joinToString(separator = "\n") { it.toFormattedLine() }
+    }
+
+    fun exportSavedLinksToUri(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openOutputStream(uri)?.use { os ->
+                java.io.OutputStreamWriter(os, Charsets.UTF_8).use { writer ->
+                    writer.write(getFormattedLinksText())
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = activeAccount.flatMapLatest { accounts ->
+        val active = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
+        if (active != null) {
+            _uiState.value = _uiState.value.copy(activeAccountId = active.localAccountId)
+            val folderId = _uiState.value.selectedFolderId
+            if (folderId == null) {
+                bookmarkDao.getAll(active.localAccountId)
+            } else {
+                bookmarkDao.getForFolder(folderId)
+            }
+        } else {
+            flowOf(emptyList())
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    fun selectFolder(folderId: String?) {
+        _uiState.value = _uiState.value.copy(selectedFolderId = folderId)
+    }
+
+    fun toggleSelection(bookmarkId: String) {
+        val current = _uiState.value.selectedBookmarkIds
+        _uiState.value = _uiState.value.copy(
+            selectedBookmarkIds = if (current.contains(bookmarkId)) current - bookmarkId else current + bookmarkId
+        )
+    }
+
+    fun clearSelection() {
+        _uiState.value = _uiState.value.copy(selectedBookmarkIds = emptySet())
+    }
+
+    fun deleteBookmark(bookmarkId: String) {
+        viewModelScope.launch {
+            bookmarkDao.deleteById(bookmarkId)
+        }
+    }
+
+    fun deleteSelected() {
+        val selected = _uiState.value.selectedBookmarkIds
+        viewModelScope.launch {
+            selected.forEach { bookmarkDao.deleteById(it) }
+            clearSelection()
+        }
+    }
+
+    fun createFolder(title: String) {
+        val accountId = _uiState.value.activeAccountId ?: return
+        viewModelScope.launch {
+            val folder = BookmarkFolderEntity(
+                folderId = UUID.randomUUID().toString(),
+                accountId = accountId,
+                title = title,
+                order = (folders.value.maxOfOrNull { it.order } ?: 0) + 1,
+            )
+            folderDao.insert(folder)
+        }
+    }
+
+    fun deleteFolder(folderId: String) {
+        viewModelScope.launch {
+            folderDao.deleteById(folderId)
+            if (_uiState.value.selectedFolderId == folderId) {
+                selectFolder(null)
+            }
+        }
+    }
+
+    fun exportBookmarks(context: Context, uri: Uri, type: ExportType) {
+        val items = bookmarks.value.map { b ->
+            ExportMessageItem(
+                messageId = b.messageId,
+                sourceTitle = "Chat #${b.chatId}",
+                timestamp = b.savedAt / 1000L,
+                text = b.savedTextSnapshot ?: "",
+            )
+        }
+
+        viewModelScope.launch {
+            val res = when (type) {
+                ExportType.HTML -> exportManager.exportToHtml(context, uri, items)
+                ExportType.MARKDOWN -> exportManager.exportToMarkdown(context, uri, items)
+                ExportType.PDF -> exportManager.exportToPdf(context, uri, items)
+            }
+            when (res) {
+                is ExportResult.Success -> _uiState.value = _uiState.value.copy(exportStatus = "Export successful")
+                is ExportResult.Error -> _uiState.value = _uiState.value.copy(exportStatus = "Export failed: ${res.message}")
+            }
+        }
+    }
+}
