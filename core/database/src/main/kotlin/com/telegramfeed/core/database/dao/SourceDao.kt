@@ -18,6 +18,9 @@ interface SourceDao {
     @Query("SELECT * FROM sources WHERE accountId = :accountId ORDER BY title ASC")
     fun getAll(accountId: String): Flow<List<SourceEntity>>
 
+    @Query("SELECT * FROM sources WHERE accountId = :accountId ORDER BY title ASC")
+    suspend fun getAllList(accountId: String): List<SourceEntity>
+
     @Query("SELECT * FROM sources WHERE accountId = :accountId AND enabled = 1 ORDER BY title ASC")
     fun getEnabled(accountId: String): Flow<List<SourceEntity>>
 

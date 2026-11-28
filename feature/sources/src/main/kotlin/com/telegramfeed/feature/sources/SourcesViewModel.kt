@@ -16,14 +16,16 @@ import com.telegramfeed.core.telegram.SourceDiscoveryService
 import com.telegramfeed.core.telegram.TelegramClientManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -58,6 +60,13 @@ class SourcesViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(SourcesUiState())
     val uiState: StateFlow<SourcesUiState> = _uiState.asStateFlow()
 
+    private val activeAccountIdFlow: Flow<String> = accountDao.getAll()
+        .map { accounts ->
+            val active = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
+            active?.localAccountId ?: "default_account"
+        }
+        .distinctUntilChanged()
+
     private val activeAccount = accountDao.getAll().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -65,6 +74,15 @@ class SourcesViewModel @Inject constructor(
     )
 
     private var initialDiscoveryTriggered = false
+
+    val sources: StateFlow<List<SourceEntity>> = activeAccountIdFlow
+        .flatMapLatest { accountId ->
+            sourceDao.getAll(accountId)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList(),
+        )
 
     init {
         viewModelScope.launch {
@@ -84,32 +102,18 @@ class SourcesViewModel @Inject constructor(
                 )
             }
         }
-    }
 
-    val sources: StateFlow<List<SourceEntity>> = combine(
-        activeAccount,
-        _uiState
-    ) { accounts, state ->
-        val active = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
-        val accId = active?.localAccountId ?: "default_account"
-        if (_uiState.value.activeAccountId != accId) {
-            _uiState.value = _uiState.value.copy(activeAccountId = accId)
-        }
-        accId
-    }.flatMapLatest { accountId ->
-        sourceDao.getAll(accountId)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList(),
-    )
-
-    init {
         viewModelScope.launch {
-            sources.collect { currentSources ->
-                if (!initialDiscoveryTriggered && currentSources.isEmpty() && !_uiState.value.isDiscovering) {
-                    initialDiscoveryTriggered = true
-                    startDiscovery()
+            activeAccountIdFlow.collect { accId ->
+                _uiState.value = _uiState.value.copy(activeAccountId = accId)
+                if (!initialDiscoveryTriggered) {
+                    val existing = sourceDao.getAllList(accId)
+                    if (existing.isEmpty() && !_uiState.value.isDiscovering) {
+                        initialDiscoveryTriggered = true
+                        startDiscovery(accId)
+                    } else if (existing.isNotEmpty()) {
+                        initialDiscoveryTriggered = true
+                    }
                 }
             }
         }
@@ -214,8 +218,8 @@ class SourcesViewModel @Inject constructor(
         }
     }
 
-    fun startDiscovery() {
-        val accountId = _uiState.value.activeAccountId ?: "default_account"
+    fun startDiscovery(targetAccountId: String? = null) {
+        val accountId = targetAccountId ?: _uiState.value.activeAccountId ?: "default_account"
         _uiState.value = _uiState.value.copy(isDiscovering = true, errorMessage = null)
 
         viewModelScope.launch {
@@ -235,7 +239,7 @@ class SourcesViewModel @Inject constructor(
                 )
             }
 
-            val existingSourcesMap = sources.value.associateBy { it.telegramChatId }
+            val existingSourcesMap = sourceDao.getAllList(accountId).associateBy { it.telegramChatId }
 
             discoveryService.discoverSources(accountId).collect { progress ->
                 when (progress) {

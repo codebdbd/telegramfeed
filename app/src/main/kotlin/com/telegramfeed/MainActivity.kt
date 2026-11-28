@@ -3,7 +3,10 @@ package com.telegramfeed
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -76,6 +79,7 @@ class MainActivity : ComponentActivity() {
     lateinit var authorizationManager: AuthorizationManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
             val accounts by accountDao.getAll().collectAsState(initial = null)
@@ -135,6 +139,7 @@ fun MainApp(startDestination: String = FEED_ROUTE) {
         }
     } else {
         Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (isTopLevel) {
                     NavigationBar {
@@ -159,7 +164,9 @@ fun MainApp(startDestination: String = FEED_ROUTE) {
             AppNavHost(
                 navController = navController,
                 startDestination = startDestination,
-                modifier = Modifier.padding(innerPadding),
+                modifier = Modifier
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
             )
         }
     }

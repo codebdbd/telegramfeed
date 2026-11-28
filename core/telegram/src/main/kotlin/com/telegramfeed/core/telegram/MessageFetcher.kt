@@ -1,6 +1,7 @@
 package com.telegramfeed.core.telegram
 
 import org.drinkless.tdlib.TdApi
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,6 +25,35 @@ class MessageFetcher @Inject constructor(
     private val clientManager: TelegramClientManager,
     private val authorizationManager: AuthorizationManager,
 ) {
+    private val userNameCache = ConcurrentHashMap<Long, String>()
+    private val chatTitleCache = ConcurrentHashMap<Long, String>()
+
+    private suspend fun resolveSenderName(client: TelegramClient, sender: TdApi.MessageSender?): String? {
+        return when (sender) {
+            is TdApi.MessageSenderUser -> {
+                userNameCache[sender.userId]?.let { return it }
+                val user = runCatching { client.send(TdApi.GetUser(sender.userId)) as? TdApi.User }.getOrNull()
+                val name = user?.let {
+                    listOfNotNull(
+                        it.firstName.takeIf { s -> s.isNotBlank() },
+                        it.lastName.takeIf { s -> s.isNotBlank() },
+                    ).joinToString(" ").ifBlank {
+                        it.usernames?.activeUsernames?.firstOrNull()?.let { u -> "@$u" }
+                    }
+                }?.takeIf { it.isNotBlank() }
+                if (name != null) userNameCache[sender.userId] = name
+                name
+            }
+            is TdApi.MessageSenderChat -> {
+                chatTitleCache[sender.chatId]?.let { return it }
+                val chat = runCatching { client.send(TdApi.GetChat(sender.chatId)) as? TdApi.Chat }.getOrNull()
+                val title = chat?.title?.takeIf { it.isNotBlank() }
+                if (title != null) chatTitleCache[sender.chatId] = title
+                title
+            }
+            else -> null
+        }
+    }
 
     private suspend fun getClient(accountId: String): TelegramClient? {
         return clientManager.getActiveClient(accountId) ?: runCatching {
@@ -238,10 +268,12 @@ class MessageFetcher @Inject constructor(
             else -> null
         }
 
+        val senderName = resolveSenderName(client, msg.senderId)
+
         return FetchedMessage(
             messageId = msg.id,
             chatId = msg.chatId,
-            senderName = null,
+            senderName = senderName,
             date = msg.date.toLong(),
             text = text,
             mediaUrls = mediaUrls,

@@ -78,6 +78,10 @@ fun CommentsScreen(
                     .background(MaterialTheme.colorScheme.surface)
             ) {
                 if (uiState.replyingToCommentId != null) {
+                    val replyingTo = uiState.comments.find { it.messageId == uiState.replyingToCommentId }
+                    val replyLabel = replyingTo?.senderName?.let { "Replying to $it" }
+                        ?: replyingTo?.text?.takeIf { it.isNotBlank() }?.let { "Replying to: ${it.take(40)}" }
+                        ?: "Replying to comment"
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth(),
@@ -86,7 +90,7 @@ fun CommentsScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Replying to comment #${uiState.replyingToCommentId}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            Text(replyLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             IconButton(onClick = { viewModel.setReplyingTo(null) }) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel", modifier = Modifier.size(16.dp))
                             }
@@ -144,8 +148,12 @@ fun CommentsScreen(
                     .padding(horizontal = 12.dp),
             ) {
                 items(uiState.comments, key = { it.messageId }) { comment ->
+                    val replyTarget = comment.replyToMessageId?.let { targetId ->
+                        uiState.comments.find { it.messageId == targetId }
+                    }
                     CommentBubble(
                         comment = comment,
+                        replyTarget = replyTarget,
                         timeFormatted = timeFormat.format(Date(comment.date * 1000L)),
                         onReplyClick = { viewModel.setReplyingTo(comment.messageId) },
                     )
@@ -158,11 +166,12 @@ fun CommentsScreen(
 @Composable
 private fun CommentBubble(
     comment: FetchedMessage,
+    replyTarget: FetchedMessage?,
     timeFormatted: String,
     onReplyClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isReply = comment.replyToMessageId != null
+    val isReply = replyTarget != null
 
     Box(
         modifier = modifier
@@ -176,11 +185,30 @@ private fun CommentBubble(
             modifier = Modifier.clickable { onReplyClick() },
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
-                if (comment.replyToMessageId != null) {
+                if (!comment.senderName.isNullOrBlank()) {
                     Text(
-                        text = "Reply to #${comment.replyToMessageId}",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = comment.senderName!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+                if (replyTarget != null) {
+                    val replyLabel = buildString {
+                        append("Reply to ")
+                        append(replyTarget.senderName ?: "comment")
+                        val snippet = replyTarget.text.trim().take(40)
+                        if (snippet.isNotBlank()) {
+                            append(": ")
+                            append(snippet)
+                            if (replyTarget.text.trim().length > 40) append("…")
+                        }
+                    }
+                    Text(
+                        text = replyLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                 }
