@@ -26,7 +26,7 @@ enum class FeedSortOrder {
 
 data class FeedUiState(
     val selectedCategoryId: String? = null,
-    val showRead: Boolean = true,
+    val showRead: Boolean = false,
     val sortOrder: FeedSortOrder = FeedSortOrder.NEWEST_FIRST,
     val isLoading: Boolean = false,
     val activeAccountId: String? = null,
@@ -133,13 +133,17 @@ class FeedViewModel @Inject constructor(
     }
 
     fun toggleRead(post: FeedPost) {
+        setRead(post, !post.isRead)
+    }
+
+    fun setRead(post: FeedPost, read: Boolean) {
         val accountId = _uiState.value.activeAccountId ?: return
         viewModelScope.launch {
             feedRepository.markRead(
                 accountId = accountId,
                 chatId = post.chatId,
                 messageId = post.messageId,
-                read = !post.isRead,
+                read = read,
             )
         }
     }

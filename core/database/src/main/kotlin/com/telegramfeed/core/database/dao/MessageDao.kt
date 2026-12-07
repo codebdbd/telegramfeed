@@ -114,6 +114,18 @@ interface MessageDao {
     )
     fun getForSource(accountId: String, chatId: Long): Flow<List<MessageEntity>>
 
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN bookmarks b ON m.accountId = b.accountId AND m.chatId = b.chatId AND m.messageId = b.messageId
+        WHERE m.accountId = :accountId
+          AND b.deletedInTelegram = 0
+          AND m.deletedAt IS NULL
+        ORDER BY b.savedAt DESC
+        """,
+    )
+    fun getBookmarkedMessages(accountId: String): Flow<List<MessageEntity>>
+
     @Query("UPDATE messages SET deletedAt = :deletedAt WHERE accountId = :accountId AND chatId = :chatId AND messageId = :messageId")
     suspend fun markDeleted(accountId: String, chatId: Long, messageId: Long, deletedAt: Long)
 

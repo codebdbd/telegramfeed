@@ -7,19 +7,23 @@ import androidx.lifecycle.viewModelScope
 import com.telegramfeed.core.database.dao.AccountDao
 import com.telegramfeed.core.database.dao.BookmarkDao
 import com.telegramfeed.core.database.dao.BookmarkFolderDao
+import com.telegramfeed.core.database.dao.MessageDao
 import com.telegramfeed.core.database.dao.SavedLinkDao
+import com.telegramfeed.core.database.dao.SourceDao
 import com.telegramfeed.core.database.entity.BookmarkEntity
 import com.telegramfeed.core.database.entity.BookmarkFolderEntity
 import com.telegramfeed.core.database.entity.SavedLinkEntity
 import com.telegramfeed.core.export.ExportManager
 import com.telegramfeed.core.export.ExportMessageItem
 import com.telegramfeed.core.export.ExportResult
+import com.telegramfeed.feature.feed.FeedPost
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -41,6 +45,8 @@ data class BookmarksUiState(
 class BookmarksViewModel @Inject constructor(
     private val bookmarkDao: BookmarkDao,
     private val folderDao: BookmarkFolderDao,
+    private val messageDao: MessageDao,
+    private val sourceDao: SourceDao,
     private val accountDao: AccountDao,
     private val exportManager: ExportManager,
     private val savedLinkDao: SavedLinkDao,
@@ -122,6 +128,89 @@ class BookmarksViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList(),
     )
+
+    val bookmarkedPosts: StateFlow<List<FeedPost>> = activeAccount.flatMapLatest { accounts ->
+        val active = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
+        if (active == null) {
+            flowOf(emptyList())
+        } else {
+            val accId = active.localAccountId
+            combine(
+                bookmarkDao.getAll(accId),
+                messageDao.getBookmarkedMessages(accId),
+                sourceDao.getAll(accId),
+            ) { bookmarkList, messages, sources ->
+                val messageMap = messages.associateBy { "${it.chatId}_${it.messageId}" }
+                val sourceMap = sources.associateBy { it.telegramChatId }
+
+                bookmarkList.map { b ->
+                    val msg = messageMap["${b.chatId}_${b.messageId}"]
+                    val src = sourceMap[b.chatId]
+                    val mediaList = when {
+                        msg == null || msg.mediaRefs.isBlank() -> emptyList()
+                        msg.mediaRefs.contains('\n') -> msg.mediaRefs.split('\n').filter { it.isNotBlank() }
+                        else -> msg.mediaRefs.split(",").filter { it.isNotBlank() }
+                    }
+                    FeedPost(
+                        accountId = b.accountId,
+                        chatId = b.chatId,
+                        messageId = b.messageId,
+                        sourceTitle = src?.title ?: "Telegram",
+                        sourceAvatar = src?.avatarRef,
+                        publishedAt = msg?.publishedAt ?: (b.savedAt / 1000L),
+                        text = msg?.formattedText ?: b.savedTextSnapshot.orEmpty(),
+                        mediaUrls = mediaList,
+                        forwardOrigin = msg?.forwardedOrigin,
+                        isPinned = msg?.pinned ?: false,
+                        isRead = false,
+                        isBookmarked = true,
+                    )
+                }
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    fun removeBookmark(post: FeedPost) {
+        viewModelScope.launch {
+            bookmarkDao.deleteById("${post.accountId}_${post.chatId}_${post.messageId}")
+        }
+    }
+
+    fun restoreBookmark(post: FeedPost) {
+        viewModelScope.launch {
+            bookmarkDao.insert(
+                BookmarkEntity(
+                    bookmarkId = "${post.accountId}_${post.chatId}_${post.messageId}",
+                    accountId = post.accountId,
+                    chatId = post.chatId,
+                    messageId = post.messageId,
+                    savedAt = System.currentTimeMillis(),
+                    savedTextSnapshot = post.text,
+                    deletedInTelegram = false,
+                )
+            )
+        }
+    }
+
+    fun saveLink(provider: String, url: String, benefit: String, chatId: Long?, messageId: Long?) {
+        val accountId = _uiState.value.activeAccountId ?: return
+        viewModelScope.launch {
+            savedLinkDao.insert(
+                SavedLinkEntity(
+                    accountId = accountId,
+                    provider = provider,
+                    url = url,
+                    benefit = benefit,
+                    sourceChatId = chatId,
+                    sourceMessageId = messageId,
+                )
+            )
+        }
+    }
 
     fun selectFolder(folderId: String?) {
         _uiState.value = _uiState.value.copy(selectedFolderId = folderId)

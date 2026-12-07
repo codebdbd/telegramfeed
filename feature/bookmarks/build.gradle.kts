@@ -37,6 +37,7 @@ dependencies {
     implementation(project(":core:database"))
     implementation(project(":core:export"))
     implementation(project(":core:designsystem"))
+    implementation(project(":feature:feed"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.bundles.compose)
